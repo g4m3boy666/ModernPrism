@@ -46,6 +46,7 @@
 #include "ui/dialogs/MSALoginDialog.h"
 #include "ui/dialogs/ProfileSelectDialog.h"
 #include "ui/dialogs/ProfileSetupDialog.h"
+#include "ui/LaunchSplash.h"
 #include "ui/dialogs/ProgressDialog.h"
 
 #include <QCheckBox>
@@ -480,6 +481,12 @@ void LaunchController::onFailed(QString reason)
 
 void LaunchController::onProgressRequested(Task* task) const
 {
+    // Prism Modern: the full-window launch screen shows the progress itself
+    if (auto* splash = LaunchSplash::activeFor(m_instance)) {
+        m_launcher->proceed();
+        splash->trackTask(task);
+        return;
+    }
     ProgressDialog progDialog(m_parentWidget);
     progDialog.showSkipButton();
     m_launcher->proceed();

@@ -1,0 +1,21 @@
+<!DOCTYPE RCC>
+<RCC version="1.0">
+    <qresource prefix="/modern">
+        <file>chevron-down.svg</file>
+        <file>chevron-up.svg</file>
+        <file>chevron-right.svg</file>
+        <file>chevron-down-accent.svg</file>
+        <file>check.svg</file>
+        <file>check-accent.svg</file>
+        <file>dash.svg</file>
+        <file>radio-dot.svg</file>
+        <file>chevron-down-dark.svg</file>
+        <file>play.svg</file>
+        <file>stop.svg</file>
+        <file>more.svg</file>
+        <file>folder.svg</file>
+        <file>arrow-left.svg</file>
+        <file>settings.svg</file>
+        <file>i18n/prism-modern_fr.qm</file>
+    </qresource>
+</RCC>

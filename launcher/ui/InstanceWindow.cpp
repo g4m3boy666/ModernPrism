@@ -75,7 +75,9 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
 
     // Add custom buttons to the page container layout.
     {
-        auto horizontalLayout = new QHBoxLayout(this);
+        // Prism Modern: the row lives in its own widget so the embedded page can hide it
+        m_buttonBar = new QWidget(this);
+        auto horizontalLayout = new QHBoxLayout(m_buttonBar);
         horizontalLayout->setObjectName(QStringLiteral("horizontalLayout"));
         horizontalLayout->setContentsMargins(0, 0, 6, 6);
 
@@ -117,7 +119,7 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
         horizontalLayout->addWidget(m_closeButton);
         connect(m_closeButton, &QPushButton::clicked, this, &QMainWindow::close);
 
-        m_container->addButtons(horizontalLayout);
+        m_container->addButtons(m_buttonBar);
 
         connect(m_instance, &BaseInstance::profilerChanged, this, &InstanceWindow::updateButtons);
         connect(APPLICATION, &Application::globalSettingsApplied, this, &InstanceWindow::updateButtons);
@@ -149,7 +151,29 @@ InstanceWindow::InstanceWindow(MinecraftInstance* instance, QWidget* parent) : Q
         static_cast<ManagedPackPage*>(m_container->getPage("managed_pack"))->setInstanceWindow(this);
     }
 
-    show();
+    // Prism Modern: shown by Application::showInstanceWindow (as a window or an in-window panel)
+}
+
+void InstanceWindow::setEmbedded()
+{
+    if (m_embedded) {
+        return;
+    }
+    m_embedded = true;
+    m_buttonBar->hide();
+    m_container->useTabStyle();
+}
+
+void InstanceWindow::selectOverviewPage()
+{
+    // the modpack's description when there is one, the instance's own notes otherwise
+    auto* managed = m_container->getPage("managed_pack");
+    selectPage(managed && managed->shouldDisplay() ? "managed_pack" : "notes");
+}
+
+MinecraftInstance* InstanceWindow::instance() const
+{
+    return m_instance;
 }
 
 void InstanceWindow::on_instanceStatusChanged(BaseInstance::Status, BaseInstance::Status newStatus)
@@ -230,8 +254,10 @@ void InstanceWindow::closeEvent(QCloseEvent* event)
         return;
     }
 
-    APPLICATION->settings()->set("ConsoleWindowState", QString::fromUtf8(saveState().toBase64()));
-    APPLICATION->settings()->set("ConsoleWindowGeometry", QString::fromUtf8(saveGeometry().toBase64()));
+    if (isWindow()) {  // Prism Modern: not when shown as an in-window panel
+        APPLICATION->settings()->set("ConsoleWindowState", QString::fromUtf8(saveState().toBase64()));
+        APPLICATION->settings()->set("ConsoleWindowGeometry", QString::fromUtf8(saveGeometry().toBase64()));
+    }
     emit isClosing();
     // HACK: avoid double apply, since closing also causes a deactivate
     m_ignoreDeactivate = true;

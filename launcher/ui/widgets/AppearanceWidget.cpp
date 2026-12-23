@@ -102,6 +102,10 @@ void AppearanceWidget::applySettings()
     QString consoleFontFamily = m_ui->consoleFont->currentFont().family();
     settings->set("ConsoleFont", consoleFontFamily);
     settings->set("ConsoleFontSize", m_ui->fontSizeBox->value());
+    settings->set("UIAnimations", m_ui->enableAnimationsCheckBox->isChecked());
+    settings->set("UIOverlays", m_ui->enableOverlaysCheckBox->isChecked());
+    settings->set("UIInstancePage", m_ui->enableInstancePageCheckBox->isChecked());
+    settings->set("UILaunchAnimation", m_ui->enableLaunchAnimationCheckBox->isChecked());
     const bool catEnabled = m_ui->enableCatCheckBox->isChecked();
     settings->set("EnableCat", catEnabled);
     if (!catEnabled) {
@@ -126,6 +130,10 @@ void AppearanceWidget::loadSettings()
     }
     m_ui->fontSizeBox->setValue(fontSize);
 
+    m_ui->enableAnimationsCheckBox->setChecked(settings->get("UIAnimations").toBool());
+    m_ui->enableOverlaysCheckBox->setChecked(settings->get("UIOverlays").toBool());
+    m_ui->enableInstancePageCheckBox->setChecked(settings->get("UIInstancePage").toBool());
+    m_ui->enableLaunchAnimationCheckBox->setChecked(settings->get("UILaunchAnimation").toBool());
     m_ui->enableCatCheckBox->setChecked(settings->get("EnableCat").toBool());
     m_ui->catOpacitySlider->setValue(settings->get("CatOpacity").toInt());
 

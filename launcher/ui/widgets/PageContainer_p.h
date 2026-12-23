@@ -16,6 +16,7 @@
 #pragma once
 
 #include <QEvent>
+#include <QResizeEvent>
 #include <QListView>
 #include <QScrollBar>
 #include <QStyledItemDelegate>
@@ -29,7 +30,7 @@ class PageViewDelegate : public QStyledItemDelegate {
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const
     {
         QSize size = QStyledItemDelegate::sizeHint(option, index);
-        size.setHeight(qMax(size.height(), 32));
+        size.setHeight(qMax(size.height(), 38));
         return size;
     }
 };
@@ -93,10 +94,54 @@ class PageView : public QListView {
 
     virtual QSize sizeHint() const
     {
-        int width = sizeHintForColumn(0) + frameWidth() * 2 + 5;
+        if (flow() == QListView::LeftToRight) {
+            return tabSizeHint();
+        }
+        // extra room for the rounded, padded sidebar of the modern theme
+        int width = sizeHintForColumn(0) + frameWidth() * 2 + 36;
         if (verticalScrollBar()->isVisible())
             width += verticalScrollBar()->width();
         return QSize(width, 100);
+    }
+
+    QSize minimumSizeHint() const override
+    {
+        if (flow() == QListView::LeftToRight) {
+            return QSize(100, tabSizeHint().height());
+        }
+        return QListView::minimumSizeHint();
+    }
+
+    /// Prism Modern: horizontal (wrapping) tab row: as tall as the rows the tabs need at the current width
+    QSize tabSizeHint() const
+    {
+        const int avail = qMax(1, viewport()->width());
+        const int gap = spacing();
+        int rows = 0, x = 0, rowH = 0, total = 0;
+        for (int r = 0; r < model()->rowCount(); ++r) {
+            if (isRowHidden(r))
+                continue;
+            const QSize s = sizeHintForIndex(model()->index(r, 0));
+            const int w = s.width() + 2 * gap;
+            if (rows == 0 || x + w > avail) {
+                total += rowH;
+                rows++;
+                x = 0;
+                rowH = 0;
+            }
+            x += w;
+            rowH = qMax(rowH, s.height() + 2 * gap);
+        }
+        total += rowH;
+        const int chrome = height() - viewport()->height();
+        return QSize(width(), qMax(total, 30) + qMax(chrome, 0));
+    }
+
+    void resizeEvent(QResizeEvent* event) override
+    {
+        QListView::resizeEvent(event);
+        if (flow() == QListView::LeftToRight && event->oldSize().width() != event->size().width())
+            updateGeometry();
     }
 
     virtual bool eventFilter(QObject* obj, QEvent* event)

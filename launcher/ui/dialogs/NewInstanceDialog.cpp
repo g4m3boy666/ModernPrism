@@ -209,7 +209,8 @@ NewInstanceDialog::NewInstanceDialog(const QString& initialGroup,
 
 void NewInstanceDialog::reject()
 {
-    APPLICATION->settings()->set("NewInstanceGeometry", QString::fromUtf8(saveGeometry().toBase64()));
+    if (isWindow())  // Prism Modern: not when shown as an in-window panel
+        APPLICATION->settings()->set("NewInstanceGeometry", QString::fromUtf8(saveGeometry().toBase64()));
 
     // This is just so that the pages get the close() call and can react to it, if needed.
     m_container->prepareToClose();
@@ -230,7 +231,8 @@ void NewInstanceDialog::accept()
         return;
     }
 
-    APPLICATION->settings()->set("NewInstanceGeometry", QString::fromUtf8(saveGeometry().toBase64()));
+    if (isWindow())  // Prism Modern: not when shown as an in-window panel
+        APPLICATION->settings()->set("NewInstanceGeometry", QString::fromUtf8(saveGeometry().toBase64()));
     importIconNow();
 
     // This is just so that the pages get the close() call and can react to it, if needed.
@@ -448,7 +450,8 @@ void NewInstanceDialog::importIconNow()
         m_instIconKey = m_importIconName.mid(0, m_importIconName.lastIndexOf('.'));
         m_importIcon = false;
     }
-    APPLICATION->settings()->set("NewInstanceGeometry", QString::fromUtf8(saveGeometry().toBase64()));
+    if (isWindow())  // Prism Modern: not when shown as an in-window panel
+        APPLICATION->settings()->set("NewInstanceGeometry", QString::fromUtf8(saveGeometry().toBase64()));
 }
 
 bool NewInstanceDialog::eventFilter(QObject* watched, QEvent* event)

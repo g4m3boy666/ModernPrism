@@ -47,12 +47,14 @@
 #include <QPushButton>
 #include <QSortFilterProxyModel>
 #include <QStackedLayout>
+#include <QStyle>
 #include <QStyledItemDelegate>
 #include <QUrl>
 #include <utility>
 
 #include "settings/SettingsObject.h"
 
+#include "ui/ModernAnimations.h"
 #include "ui/widgets/IconLabel.h"
 
 #include "Application.h"
@@ -158,7 +160,9 @@ void PageContainer::createUI()
 {
     m_pageStack = new QStackedLayout;
     m_pageList = new PageView;
+    m_pageList->setObjectName(QStringLiteral("pageList"));
     m_header = new QLabel();
+    m_header->setObjectName(QStringLiteral("pageHeader"));
 
     QFont headerLabelFont = m_header->font();
     headerLabelFont.setBold(true);
@@ -175,12 +179,14 @@ void PageContainer::createUI()
     m_pageStack->setContentsMargins(0, 0, 0, 0);
     m_pageStack->addWidget(new QWidget(this));
 
+    m_headerLayout = headerHLayout;
     m_layout = new QGridLayout;
     m_layout->addLayout(headerHLayout, 0, 1, 1, 1);
     m_layout->addWidget(m_pageList, 0, 0, 3, 1);
     m_layout->addLayout(m_pageStack, 1, 1, 1, 1);
     m_layout->setColumnStretch(1, 4);
     m_layout->setContentsMargins(0, 0, 0, 0);
+    m_layout->setHorizontalSpacing(14);
     setLayout(m_layout);
 }
 
@@ -197,12 +203,55 @@ void PageContainer::retranslate()
 
 void PageContainer::addButtons(QWidget* buttons)
 {
-    m_layout->addWidget(buttons, 2, 1, 1, 2);
+    m_layout->addWidget(buttons, 2, m_tabStyle ? 0 : 1, 1, 2);
 }
 
 void PageContainer::addButtons(QLayout* buttons)
 {
-    m_layout->addLayout(buttons, 2, 1, 1, 2);
+    m_layout->addLayout(buttons, 2, m_tabStyle ? 0 : 1, 1, 2);
+}
+
+void PageContainer::useTabStyle()
+{
+    if (m_tabStyle) {
+        return;
+    }
+    m_tabStyle = true;
+    // take the pieces out of the grid and put them back stacked vertically
+    QList<QLayoutItem*> rest;  // buttons row, if already added
+    for (int i = m_layout->count() - 1; i >= 0; --i) {
+        QLayoutItem* item = m_layout->itemAt(i);
+        if (item->widget() == m_pageList || item->layout() == m_headerLayout || item->layout() == m_pageStack) {
+            m_layout->takeAt(i);
+        } else {
+            rest.prepend(m_layout->takeAt(i));
+        }
+    }
+    m_header->hide();
+    m_layout->addLayout(m_headerLayout, 3, 0, 1, 2);  // kept (hidden) so it is owned and cleaned up
+    m_layout->addWidget(m_pageList, 0, 0, 1, 2);
+    m_layout->addLayout(m_pageStack, 1, 0, 1, 2);
+    for (auto* item : rest) {
+        m_layout->addItem(item, 2, 0, 1, 2);
+    }
+    m_layout->setColumnStretch(1, 0);
+    m_layout->setColumnStretch(0, 1);
+    m_layout->setRowStretch(1, 1);
+    m_layout->setVerticalSpacing(10);
+
+    m_pageList->setObjectName(QStringLiteral("pageTabs"));
+    m_pageList->setFlow(QListView::LeftToRight);
+    m_pageList->setWrapping(true);
+    m_pageList->setResizeMode(QListView::Adjust);
+    m_pageList->setSpacing(2);
+    m_pageList->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_pageList->setIconSize(QSize(16, 16));
+    m_pageList->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_pageList->setProperty("_kde_side_panel_view", false);
+    m_pageList->setCursor(Qt::PointingHandCursor);
+    m_pageList->style()->unpolish(m_pageList);
+    m_pageList->style()->polish(m_pageList);
+    m_pageList->updateGeometry();
 }
 
 void PageContainer::useSidebarStyle(bool sidebar)
@@ -212,6 +261,10 @@ void PageContainer::useSidebarStyle(bool sidebar)
 
 void PageContainer::showPage(int row)
 {
+    const bool hadPage = m_currentPage != nullptr;
+    // Prism Modern: picture of the outgoing page, for the cross-fade
+    const QPixmap fromPage = hadPage && isVisible() ? ModernAnimations::snapshot(m_pageStack->currentWidget()) : QPixmap();
+    const QPixmap fromHeader = hadPage && isVisible() && !m_tabStyle ? ModernAnimations::snapshot(m_header) : QPixmap();
     if (m_currentPage) {
         m_currentPage->closed();
         if (m_saveOnPageChange) {
@@ -227,6 +280,13 @@ void PageContainer::showPage(int row)
         m_pageStack->setCurrentIndex(m_currentPage->stackIndex);
         m_header->setText(m_currentPage->displayName());
         m_currentPage->opened();
+        // Prism Modern: smooth page transition (not on the very first page)
+        if (hadPage && isVisible()) {
+            ModernAnimations::crossFade(m_pageStack->currentWidget(), fromPage, 200, 12);
+            if (!m_tabStyle) {
+                ModernAnimations::crossFade(m_header, fromHeader, 200);
+            }
+        }
     } else {
         m_pageStack->setCurrentIndex(0);
         m_header->setText(QString());

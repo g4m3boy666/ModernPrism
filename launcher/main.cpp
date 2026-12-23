@@ -52,6 +52,8 @@ int main(int argc, char* argv[])
     QPixmapCache::setCacheLimit(1024 * 20);
 
     // initialize Qt
+    // Prism Modern: registered before Application exists, the fork's translations are loaded in its constructor
+    Q_INIT_RESOURCE(modern);
     Application app(argc, argv);
     switch (app.status()) {
         case Application::StartingUp:

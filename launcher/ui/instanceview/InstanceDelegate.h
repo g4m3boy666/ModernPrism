@@ -26,6 +26,9 @@ class ListViewDelegate : public QStyledItemDelegate {
     virtual ~ListViewDelegate() {}
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
+
+    /// Prism Modern: where the hover "play" button of a card is, for hit-testing.
+    static QRect playButtonRect(const QRect& itemRect, const QFont& font);
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     void updateEditorGeometry(QWidget* editor, const QStyleOptionViewItem& option, const QModelIndex& index) const override;
     QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const override;

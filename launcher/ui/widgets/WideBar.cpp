@@ -16,6 +16,8 @@ class ActionButton : public QToolButton {
         setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         // workaround for breeze and breeze forks
         setProperty("_kde_toolButton_alignment", Qt::AlignLeft);
+        // Prism Modern: lets style sheets target specific buttons, e.g. QToolButton[actionName="actionLaunchInstance"]
+        setProperty("actionName", action->objectName());
 
         if (m_use_default_action) {
             setDefaultAction(action);

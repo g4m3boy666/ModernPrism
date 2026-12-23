@@ -204,6 +204,58 @@
        </spacer>
       </item>
       <item>
+       <widget class="QCheckBox" name="enableAnimationsCheckBox">
+        <property name="text">
+         <string>Enable interface animations</string>
+        </property>
+        <property name="toolTip">
+         <string>Animate hover effects, page transitions, windows and smooth scrolling.</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="enableOverlaysCheckBox">
+        <property name="text">
+         <string>Open settings and instance editor as in-window panels</string>
+        </property>
+        <property name="toolTip">
+         <string>Show settings, the instance editor and the new instance dialog as panels inside the main window instead of separate windows.</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="enableInstancePageCheckBox">
+        <property name="text">
+         <string>Open instances as a full page</string>
+        </property>
+        <property name="toolTip">
+         <string>Clicking an instance in the library opens its page (description, content and settings) instead of only selecting it.</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QCheckBox" name="enableLaunchAnimationCheckBox">
+        <property name="text">
+         <string>Full-screen launch animation</string>
+        </property>
+        <property name="toolTip">
+         <string>Zoom the instance cover to the whole window and show the launch progress there while the game starts.</string>
+        </property>
+        <property name="checked">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QCheckBox" name="enableCatCheckBox">
         <property name="text">
          <string>Enable cat</string>

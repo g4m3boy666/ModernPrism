@@ -14,6 +14,7 @@
  */
 
 #include "InstanceProxyModel.h"
+#include "InstanceMetaCache.h"
 
 #include <BaseInstance.h>
 #include <icons/IconList.h>
@@ -90,12 +91,31 @@ bool InstanceProxyModel::subSortLessThan(const QModelIndex& left, const QModelIn
     return m_naturalSort.compare(pdataLeft->name(), pdataRight->name()) < 0;
 }
 
+void InstanceProxyModel::setLoaderFilter(const QString& loader)
+{
+    if (m_loaderFilter == loader) {
+        return;
+    }
+    m_loaderFilter = loader;
+    invalidateFilter();
+}
+
 bool InstanceProxyModel::filterAcceptsRow(int sourceRow, const QModelIndex& sourceParent) const
 {
     auto data = sourceModel()->index(sourceRow, 0, sourceParent);
     auto* inst = static_cast<MinecraftInstance*>(data.internalPointer());
     if (!m_searchTerm.isEmpty() && !inst->name().contains(m_searchTerm, Qt::CaseInsensitive)) {
         return false;
+    }
+    if (!m_loaderFilter.isEmpty()) {
+        // uses the background-loaded card data; unknown yet = shown until it arrives
+        const InstanceMeta& meta = InstanceMetaCache::instance()->get(inst);
+        if (meta.loaded) {
+            const QString key = meta.loader.isValid() ? meta.loader.toString() : QStringLiteral("vanilla");
+            if (key != m_loaderFilter) {
+                return false;
+            }
+        }
     }
     if (m_mcVersions.isEmpty() && m_loader.isEmpty()) {
         return true;

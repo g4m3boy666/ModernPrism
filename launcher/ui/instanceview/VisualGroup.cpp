@@ -39,6 +39,7 @@
 #include <QApplication>
 #include <QDebug>
 #include <QModelIndex>
+#include <QLinearGradient>
 #include <QPainter>
 #include <QtMath>
 #include <utility>
@@ -73,7 +74,7 @@ void VisualGroup::update()
             if (currentRow >= rows.size()) {
                 currentRow = rows.size() - 1;
             }
-            offsetFromTop += maxRowHeight + 5;
+            offsetFromTop += maxRowHeight + view->spacing();
             positionInRow = 0;
             maxRowHeight = 0;
         }
@@ -143,97 +144,119 @@ VisualGroup::HitResults VisualGroup::hitScan(const QPoint& pos) const
     return results;
 }
 
+static QFont headerFont()
+{
+    QFont font(QApplication::font());
+    font.setWeight(QFont::Bold);
+    if (font.pointSizeF() > 0)
+        font.setPointSizeF(font.pointSizeF() + 1.5);
+    return font;
+}
+
+// Prism Modern: group header = chevron + (icon) + bold title + item count pill + fading rule
 void VisualGroup::drawHeader(QPainter* painter, const QStyleOptionViewItem& option) const
 {
     const QString& iconKey = APPLICATION->instances()->getGroupIconKey(text);
-    bool hasIcon = !iconKey.isEmpty();
-
-    QRect optRect = option.rect;
-    optRect.setTop(optRect.top() + 7);
-    QFont font(QApplication::font());
-    font.setBold(true);
-    const QFontMetrics fontMetrics = QFontMetrics(font);
-    painter->setFont(font);
-
-    QPen pen;
-    pen.setWidth(2);
-    QColor penColor = option.palette.text().color();
-    penColor.setAlphaF(0.6f);
-    pen.setColor(penColor);
-    painter->setPen(pen);
-    painter->setRenderHint(QPainter::Antialiasing);
-
-    // sizes and offsets, to keep things consistent below
-    const int arrowOffsetLeft = fontMetrics.height() / 2 + 7;
-    const int iconOffsetLeft = arrowOffsetLeft * 2;
-    const int textOffsetLeft = hasIcon ? iconOffsetLeft * 2 - fontMetrics.height() / 2 : iconOffsetLeft;
-    const int centerHeight = optRect.top() + fontMetrics.height() / 2;
-    const int iconSize = fontMetrics.height() * 1.2;
+    const bool hasIcon = !iconKey.isEmpty();
     const QString& textToDraw = text.isEmpty() ? QObject::tr("Ungrouped") : text;
 
-    // BEGIN: arrow
+    const QPalette& pal = option.palette;
+    const QColor textColor = pal.color(QPalette::Text);
+    QColor muted = textColor;
+    muted.setAlphaF(0.55f);
+
+    const QFont font = headerFont();
+    const QFontMetrics fm(font);
+
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+
+    const int top = option.rect.top() + 10;
+    const int lineHeight = fm.height();
+    const int centerY = top + lineHeight / 2;
+    int x = option.rect.left() + 4;
+
+    // BEGIN: chevron
     {
-        constexpr int arrowSize = 6;
-        QPolygon arrowPolygon;
+        QPen pen(muted, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        painter->setPen(pen);
+        painter->setBrush(Qt::NoBrush);
+        constexpr qreal s = 4.0;
+        const QPointF c(x + 6, centerY);
+        QPolygonF arrow;
         if (collapsed) {
-            arrowPolygon << QPoint(arrowOffsetLeft - arrowSize / 2, centerHeight - arrowSize)
-                         << QPoint(arrowOffsetLeft + arrowSize / 2, centerHeight)
-                         << QPoint(arrowOffsetLeft - arrowSize / 2, centerHeight + arrowSize);
-            painter->drawPolyline(arrowPolygon);
+            arrow << QPointF(c.x() - s / 2, c.y() - s) << QPointF(c.x() + s / 2, c.y()) << QPointF(c.x() - s / 2, c.y() + s);
         } else {
-            arrowPolygon << QPoint(arrowOffsetLeft - arrowSize, centerHeight - arrowSize / 2)
-                         << QPoint(arrowOffsetLeft, centerHeight + arrowSize / 2)
-                         << QPoint(arrowOffsetLeft + arrowSize, centerHeight - arrowSize / 2);
-            painter->drawPolyline(arrowPolygon);
+            arrow << QPointF(c.x() - s, c.y() - s / 2) << QPointF(c.x(), c.y() + s / 2) << QPointF(c.x() + s, c.y() - s / 2);
         }
+        painter->drawPolyline(arrow);
+        x += 18;
     }
-    // END: arrow
+    // END: chevron
 
     // BEGIN: icon
     if (hasIcon) {
-        QRect iconRect(optRect);
-
-        iconRect.setTop(iconRect.top());
-        iconRect.setLeft(iconOffsetLeft);
-        iconRect.setHeight(iconSize);
-        iconRect.setWidth(iconSize);
-
-        iconRect.moveLeft(iconOffsetLeft);
-        iconRect.moveTop(centerHeight - iconSize / 2);
-
-        QIcon icon = APPLICATION->icons()->getIcon(iconKey);
-        icon.paint(painter, iconRect, Qt::AlignLeft | Qt::AlignVCenter);
+        const int iconSize = int(lineHeight * 1.1);
+        QRect iconRect(x, centerY - iconSize / 2, iconSize, iconSize);
+        APPLICATION->icons()->getIcon(iconKey).paint(painter, iconRect, Qt::AlignCenter);
+        x += iconSize + 8;
     }
     // END: icon
 
-    // BEGIN: text
-    {
-        QRect textRect(optRect);
-        textRect.setTop(textRect.top());
-        textRect.setLeft(textOffsetLeft);
-        textRect.setHeight(fontMetrics.height());
-        textRect.setRight(textRect.right() - 7);
+    // BEGIN: title
+    painter->setFont(font);
+    painter->setPen(textColor);
+    const int maxTitleWidth = qMax(40, option.rect.right() - x - 80);
+    const QString title = fm.elidedText(textToDraw, Qt::ElideRight, maxTitleWidth);
+    const int titleWidth = fm.horizontalAdvance(title);
+    painter->drawText(QRect(x, top, titleWidth + 2, lineHeight), Qt::AlignLeft | Qt::AlignVCenter, title);
+    x += titleWidth + 10;
+    // END: title
 
-        painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, textToDraw);
-    }
-    // END: text
-
-    // BEGIN: horizontal line
+    // BEGIN: count pill
     {
-        penColor.setAlphaF(0.05f);
-        pen.setColor(penColor);
-        painter->setPen(pen);
-        // startPoint is left + arrow + text + space
-        const int startPoint = optRect.left() + fontMetrics.height() +
-                               fontMetrics.size(Qt::AlignLeft | Qt::AlignVCenter, textToDraw).width() + 20 + (hasIcon ? iconSize + 3 : 0);
-        painter->setRenderHint(QPainter::Antialiasing, false);
-        QPolygon polygon;
-        // for some reason the height (yPos) doesn't look centered, so we are adding 1 to the center height
-        const int lineHeight = centerHeight + 1;
-        polygon << QPoint(startPoint, lineHeight) << QPoint(optRect.right() - 3, lineHeight);
-        painter->drawPolyline(polygon);
+        int count = 0;
+        for (const auto& row : rows)
+            count += row.items.size();
+        QFont pillFont(QApplication::font());
+        pillFont.setWeight(QFont::DemiBold);
+        if (pillFont.pointSizeF() > 0)
+            pillFont.setPointSizeF(pillFont.pointSizeF() - 1);
+        const QFontMetrics pfm(pillFont);
+        const QString countText = QString::number(count);
+        const int pillH = pfm.height() + 4;
+        const int pillW = qMax(pillH, pfm.horizontalAdvance(countText) + 14);
+        QRectF pill(x, centerY - pillH / 2.0, pillW, pillH);
+        QColor pillBg = textColor;
+        pillBg.setAlphaF(0.08f);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(pillBg);
+        painter->drawRoundedRect(pill, pillH / 2.0, pillH / 2.0);
+        painter->setFont(pillFont);
+        painter->setPen(muted);
+        painter->drawText(pill, Qt::AlignCenter, countText);
+        x += pillW + 12;
     }
-    // END: horizontal line
+    // END: count pill
+
+    // BEGIN: fading rule
+    {
+        const int right = option.rect.right() - 4;
+        if (right > x) {
+            QLinearGradient grad(x, 0, right, 0);
+            QColor c = textColor;
+            c.setAlphaF(0.12f);
+            grad.setColorAt(0.0, c);
+            c.setAlphaF(0.0f);
+            grad.setColorAt(1.0, c);
+            painter->setPen(QPen(QBrush(grad), 1.0));
+            painter->setRenderHint(QPainter::Antialiasing, false);
+            painter->drawLine(x, centerY + 1, right, centerY + 1);
+        }
+    }
+    // END: fading rule
+
+    painter->restore();
 }
 
 int VisualGroup::totalHeight() const
@@ -243,20 +266,8 @@ int VisualGroup::totalHeight() const
 
 int VisualGroup::headerHeight()
 {
-    QFont font(QApplication::font());
-    font.setBold(true);
-    QFontMetrics fontMetrics(font);
-
-    const int height = fontMetrics.height() + 1 /* 1 pixel-width gradient */
-                       + 11 /* top and bottom separation */;
-    return height;
-    /*
-    int raw = view->viewport()->fontMetrics().height() + 4;
-    // add english. maybe. depends on font height.
-    if (raw % 2 == 0)
-        raw++;
-    return std::min(raw, 25);
-    */
+    const QFontMetrics fontMetrics(headerFont());
+    return fontMetrics.height() + 10 /* top */ + 14 /* gap before the cards */;
 }
 
 int VisualGroup::contentHeight() const

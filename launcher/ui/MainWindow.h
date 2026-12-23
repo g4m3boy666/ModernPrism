@@ -67,6 +67,10 @@ class MainWindow : public QMainWindow {
     Q_OBJECT
 
    public:
+    /// Prism Modern: bumped so the old (top toolbar) saved layout is not restored over the side rail
+    static constexpr int kWindowStateVersion = 1;
+
+   public:
     explicit MainWindow(QWidget* parent = 0);
     ~MainWindow();
 
@@ -256,6 +260,45 @@ class MainWindow : public QMainWindow {
     QAction* m_instanceInfoWidget = nullptr;
     QAction* m_catSeparator = nullptr;
     EditableLabel* m_nameLabel = nullptr;
+
+    // Prism Modern: detail panel, search bar
+    class InstanceCover* m_cover = nullptr;
+    QLabel* m_metaLabel = nullptr;
+    QLabel* m_statsLabel = nullptr;
+    class QLineEdit* m_searchEdit = nullptr;
+    class QComboBox* m_loaderFilter = nullptr;
+    class QComboBox* m_sortBox = nullptr;
+    void updateInstanceDetails();
+
+   public:
+    /// Prism Modern: show `window` (an instance's editor) as the full instance page; false if that is not possible.
+    bool embedInstanceWindow(class InstanceWindow* window);
+    bool hostsInstanceWindow(const class InstanceWindow* window) const;
+    /// Bring the instance page to the front (it already hosts the instance's window).
+    void revealInstancePage();
+    /// Full-window launch animation for an instance that is being launched.
+    void startLaunchSplash(BaseInstance* instance);
+
+    /// Prism Modern, developer only (env PRISM_MODERN_SHOT=<dir>): scripted UI walk-through
+    /// that saves screenshots into <dir>, then quits. Used to check the UI without a display.
+    void runDevScreenshots(const QString& dir);
+
+   private:
+    QWidget* createLibraryBar();
+    void retranslateModernUi();
+    void openInstancePage(BaseInstance* inst);
+    void leaveInstancePage();
+    void buildInstanceMenu(class QMenu* menu);
+    /// Where the instance's card is, in window coordinates (invalid if not visible).
+    QRect cardRect(const QString& id) const;
+    /// The part of the window that changes between the library and an instance page.
+    QRect contentArea() const;
+    class QStackedWidget* m_centralStack = nullptr;
+    QWidget* m_library = nullptr;
+    class InstancePageView* m_instancePage = nullptr;
+    QRect m_pageOrigin;
+    bool m_swappingPage = false;
+    bool m_panelWasVisible = true;
     QToolButton* helpMenuButton = nullptr;
     KonamiCode* secretEventFilter = nullptr;
 

@@ -61,6 +61,13 @@ class InstanceWindow : public QMainWindow, public BasePageContainer {
     void refreshContainer() override;
 
     QString instanceId();
+    MinecraftInstance* instance() const;
+
+    /// Prism Modern: shown inside the main window's instance page: tabs on top, no button row
+    void setEmbedded();
+    bool isEmbedded() const { return m_embedded; }
+    /// The page that describes the instance (modpack description or notes).
+    void selectOverviewPage();
 
     // save all settings and changes (prepare for launch)
     bool saveAll();
@@ -91,6 +98,8 @@ class InstanceWindow : public QMainWindow, public BasePageContainer {
     bool m_ignoreDeactivate = false;
     bool m_restartQueued = false;
     PageContainer* m_container = nullptr;
+    QWidget* m_buttonBar = nullptr;
+    bool m_embedded = false;
     QPushButton* m_closeButton = nullptr;
     QToolButton* m_launchButton = nullptr;
     QPushButton* m_restartButton = nullptr;

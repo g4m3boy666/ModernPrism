@@ -36,6 +36,9 @@
 #pragma once
 
 #include <QCache>
+#include <QElapsedTimer>
+#include <QHash>
+#include <QTimer>
 #include <QLineEdit>
 #include <QListView>
 #include <QScrollBar>
@@ -80,6 +83,11 @@ class InstanceView : public QAbstractItemView {
     int spacing() const { return m_spacing; };
     void setPaintCat(bool visible);
 
+    /// Prism Modern: animated hover amount of an item, from 0 (idle) to 1 (fully hovered)
+    qreal hoverProgress(const QModelIndex& index) const;
+    /// Prism Modern: whether the mouse is over the "play" button of that card
+    bool isHoveringPlay(const QModelIndex& index) const { return m_hoverPlay && index == m_hoverIndex; }
+
    public slots:
     virtual void updateGeometries() override;
 
@@ -94,6 +102,8 @@ class InstanceView : public QAbstractItemView {
    signals:
     void droppedURLs(QList<QUrl> urls);
     void groupStateChanged(QString group, bool collapsed);
+    /// Prism Modern: the play button of a card was clicked
+    void launchRequested(const QModelIndex& index);
 
    protected:
     bool isIndexHidden(const QModelIndex& index) const override;
@@ -101,6 +111,8 @@ class InstanceView : public QAbstractItemView {
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void leaveEvent(QEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
     void paintEvent(QPaintEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
@@ -120,12 +132,12 @@ class InstanceView : public QAbstractItemView {
     visibilityFunction m_fVisibility;
 
     // geometry
-    int m_leftMargin = 5;
-    int m_rightMargin = 5;
-    int m_bottomMargin = 5;
-    int m_categoryMargin = 5;
-    int m_spacing = 5;
-    int m_itemWidth = 100;
+    int m_leftMargin = 12;
+    int m_rightMargin = 12;
+    int m_bottomMargin = 16;
+    int m_categoryMargin = 8;
+    int m_spacing = 14;
+    int m_itemWidth = 176;  // must match the card width in InstanceDelegate.cpp
     int m_currentItemsPerRow = -1;
     int m_currentCursorColumn = -1;
     mutable QCache<int, QRect> m_geometryCache;
@@ -138,6 +150,20 @@ class InstanceView : public QAbstractItemView {
     VisualGroup* m_pressedCategory;
     QItemSelectionModel::SelectionFlag m_ctrlDragSelectionFlag;
     QPoint m_lastDragPosition;
+
+    // Prism Modern: hover animation state
+    QPersistentModelIndex m_hoverIndex;
+    bool m_hoverPlay = false;
+    bool playHitTest(const QModelIndex& index, const QPoint& pos) const;
+    QHash<QPersistentModelIndex, qreal> m_hoverProgress;
+    QTimer m_hoverTimer;
+    QElapsedTimer m_hoverClock;
+    void setHoverIndex(const QModelIndex& index);
+    void stepHoverAnimation();
+
+    // Prism Modern: smooth wheel scrolling
+    class QPropertyAnimation* m_scrollAnimation = nullptr;
+    int m_scrollTarget = 0;
 
     VisualGroup* category(const QModelIndex& index) const;
     VisualGroup* category(const QString& cat) const;

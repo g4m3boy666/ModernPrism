@@ -27,6 +27,8 @@ class InstanceProxyModel : public QSortFilterProxyModel {
 
     void filterBy(QStringList mcVersions, QSet<ModLoaderType> loader = {});
     void setSearchTerm(QString searchTerm);
+    /// Prism Modern: "" = all, "vanilla", or a ModLoaderType string ("neoforge", "fabric"...)
+    void setLoaderFilter(const QString& loader);
 
    protected:
     QVariant data(const QModelIndex& index, int role) const override;
@@ -36,6 +38,7 @@ class InstanceProxyModel : public QSortFilterProxyModel {
 
    private:
     QCollator m_naturalSort;
+    QString m_loaderFilter;
 
     QString m_searchTerm;
     QStringList m_mcVersions;

@@ -61,7 +61,14 @@
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QComboBox>
+#include <QStackedWidget>
+#include <functional>
+#include <QDialog>
+#include <QMouseEvent>
 #include <QLabel>
+#include <QLineEdit>
+#include <QTimer>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMenuBar>
@@ -109,6 +116,10 @@
 #include "ui/instanceview/InstanceDelegate.h"
 #include "ui/instanceview/InstanceProxyModel.h"
 #include "ui/instanceview/InstanceView.h"
+#include "ui/InstanceWindow.h"
+#include "ui/ModernOverlay.h"
+#include "ui/instanceview/InstanceCover.h"
+#include "ui/instanceview/InstanceMetaCache.h"
 #include "ui/themes/ITheme.h"
 #include "ui/themes/ThemeManager.h"
 #include "ui/widgets/EditableLabel.h"
@@ -135,6 +146,10 @@
 #include "Json.h"
 
 #include "MMCTime.h"
+#include "ui/InstancePageView.h"
+#include "launch/LogModel.h"
+#include "ui/LaunchSplash.h"
+#include "ui/ModernAnimations.h"
 
 namespace {
 QString profileInUseFilter(const QString& profile, bool used)
@@ -162,23 +177,33 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         connect(ui->instanceToolBar, &QToolBar::orientationChanged, this, &MainWindow::updateInstanceToolBarOrientation);
 
         // FIXME: why doesn't this work when done in the UI file?
-        ui->instanceToolBar->setMinimumWidth(120);
+        // Prism Modern: wide detail panel instead of a narrow tool column
+        ui->instanceToolBar->setMinimumWidth(280);
+        ui->instanceToolBar->setIconSize(QSize(18, 18));
 
         // if you try to add a widget to a toolbar in a .ui file
         // qt designer will delete it when you save the file >:(
         // HACK: the toolbar interferes with the sizing for some reason
         auto* infoWidget = new QWidget(this);
+        infoWidget->setObjectName(QStringLiteral("instanceInfo"));
+        infoWidget->setFixedWidth(264);
         auto* infoLayout = new QVBoxLayout(infoWidget);
-        infoLayout->setContentsMargins(2, 0, 2, 0);
+        infoLayout->setContentsMargins(0, 0, 0, 6);
+        infoLayout->setSpacing(4);
 
         m_changeIconButton = new QToolButton(infoWidget);
         m_changeIconButton->setObjectName(QStringLiteral("changeIconButton"));
-        m_changeIconButton->setIconSize({ ui->instanceToolBar->minimumWidth(), 80 });
+        m_changeIconButton->setIconSize({ 64, 64 });
         m_changeIconButton->setAutoRaise(true);
+        m_changeIconButton->setToolTip(tr("Change icon"));
         updateInstanceToolIcon("default");
-        m_changeIconButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        m_changeIconButton->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         connect(m_changeIconButton, &QToolButton::clicked, this, &MainWindow::on_actionChangeInstIcon_triggered);
-        infoLayout->addWidget(m_changeIconButton);
+
+        // Prism Modern: cover banner (latest screenshot) with the icon on its edge
+        m_cover = new InstanceCover(infoWidget);
+        m_cover->setOverlay(m_changeIconButton);
+        infoLayout->addWidget(m_cover);
 
         m_nameLabel = new EditableLabel(infoWidget);
         m_nameLabel->setObjectName(QStringLiteral("nameLabel"));
@@ -200,6 +225,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         });
 
         infoLayout->addWidget(m_nameLabel);
+
+        m_metaLabel = new QLabel(infoWidget);
+        m_metaLabel->setObjectName(QStringLiteral("instanceMeta"));
+        m_metaLabel->setAlignment(Qt::AlignHCenter);
+        m_metaLabel->setTextFormat(Qt::RichText);
+        m_metaLabel->setWordWrap(true);
+        infoLayout->addWidget(m_metaLabel);
+
+        m_statsLabel = new QLabel(infoWidget);
+        m_statsLabel->setObjectName(QStringLiteral("instanceStats"));
+        m_statsLabel->setAlignment(Qt::AlignHCenter);
+        m_statsLabel->setWordWrap(true);
+        infoLayout->addWidget(m_statsLabel);
 
         m_instanceInfoWidget = ui->instanceToolBar->insertWidgetBefore(ui->actionLaunchInstance, infoWidget);
         Q_ASSERT(m_instanceInfoWidget != nullptr);
@@ -340,7 +378,67 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
         view->setSourceOfGroupCollapseStatus(
             [](const QString& groupName) -> bool { return APPLICATION->instances()->isGroupCollapsed(groupName); });
         connect(view, &InstanceView::groupStateChanged, APPLICATION->instances(), &InstanceList::on_GroupStateChanged);
-        ui->horizontalLayout->addWidget(view);
+
+        // Prism Modern: search / filter / sort bar above the grid
+        auto* library = new QWidget(ui->centralWidget);
+        library->setObjectName(QStringLiteral("library"));
+        auto* libraryLayout = new QVBoxLayout(library);
+        libraryLayout->setContentsMargins(0, 0, 0, 0);
+        libraryLayout->setSpacing(0);
+        libraryLayout->addWidget(createLibraryBar());
+        view->setParent(library);
+        libraryLayout->addWidget(view, 1);
+        m_library = library;
+
+        // Prism Modern: the library and the full instance page share the central area
+        m_centralStack = new QStackedWidget(ui->centralWidget);
+        m_centralStack->setObjectName(QStringLiteral("centralStack"));
+        m_centralStack->addWidget(library);
+        m_instancePage = new InstancePageView(m_centralStack);
+        m_centralStack->addWidget(m_instancePage);
+        ui->horizontalLayout->addWidget(m_centralStack);
+        m_instancePage->setFolderAction(ui->actionViewSelectedInstFolder);
+        m_instancePage->setMoreMenuBuilder([this](QMenu* menu) { buildInstanceMenu(menu); });
+        connect(m_instancePage, &InstancePageView::backRequested, this, [this] {
+            if (auto* window = m_instancePage->instanceWindow()) {
+                window->close();
+            }
+        });
+        connect(m_instancePage, &InstancePageView::playRequested, this, [this] {
+            if (auto* inst = m_instancePage->instance(); inst && inst->canLaunch()) {
+                APPLICATION->launch(inst);
+            }
+        });
+
+        // a click on a card opens its page
+        connect(view, &InstanceView::clicked, this, [this](const QModelIndex& index) {
+            if (!APPLICATION->settings()->get("UIInstancePage").toBool() || QApplication::keyboardModifiers() != Qt::NoModifier) {
+                return;
+            }
+            openInstancePage(APPLICATION->instances()->getInstanceById(index.data(InstanceList::InstanceIDRole).toString()));
+        });
+
+        // one-click play button on the cards
+        connect(view, &InstanceView::launchRequested, this, [this](const QModelIndex& index) {
+            auto* inst = APPLICATION->instances()->getInstanceById(index.data(InstanceList::InstanceIDRole).toString());
+            if (inst && inst->canLaunch()) {
+                APPLICATION->launch(inst);
+            }
+        });
+
+        // background-loaded card data: refresh the detail panel and a pending loader filter
+        auto* refilter = new QTimer(this);
+        refilter->setSingleShot(true);
+        refilter->setInterval(50);
+        connect(refilter, &QTimer::timeout, this, [this] { proxymodel->invalidate(); });
+        connect(InstanceMetaCache::instance(), &InstanceMetaCache::metaUpdated, this, [this, refilter](const QString& id) {
+            if (m_selectedInstance && m_selectedInstance->id() == id) {
+                updateInstanceDetails();
+            }
+            if (m_loaderFilter && m_loaderFilter->currentIndex() > 0) {
+                refilter->start();
+            }
+        });
     }
     // The cat background
     {
@@ -393,6 +491,31 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent), ui(new Ui::MainWi
     QWidget* spacer = new QWidget();
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     ui->mainToolBar->insertWidget(ui->actionAccountsButton, spacer);
+
+    // Prism Modern: the main toolbar becomes a slim icon rail on the left (Discord / Modrinth style)
+    {
+        auto* rail = ui->mainToolBar;
+        rail->setAllowedAreas(Qt::LeftToolBarArea | Qt::TopToolBarArea);
+        addToolBar(Qt::LeftToolBarArea, rail);
+        rail->setOrientation(Qt::Vertical);
+        rail->setToolButtonStyle(Qt::ToolButtonIconOnly);
+        rail->setIconSize(QSize(24, 24));
+        auto* logo = new QLabel(rail);
+        logo->setObjectName(QStringLiteral("railLogo"));
+        logo->setAlignment(Qt::AlignCenter);
+        logo->setPixmap(APPLICATION->logo().pixmap(QSize(30, 30), devicePixelRatioF()));
+        logo->setToolTip(BuildConfig.LAUNCHER_DISPLAYNAME);
+        rail->insertWidget(rail->actions().value(0), logo);
+        rail->insertSeparator(ui->actionAddInstance);
+        for (auto* action : rail->actions()) {
+            if (auto* button = qobject_cast<QToolButton*>(rail->widgetForAction(action))) {
+                button->setCursor(Qt::PointingHandCursor);
+                // tooltips carry the labels now that the rail is icon-only
+                if (action->toolTip().isEmpty() || action->toolTip() == action->iconText())
+                    action->setToolTip(action->text().remove('&'));
+            }
+        }
+    }
 
     // Use undocumented property... https://stackoverflow.com/questions/7121718/create-a-scrollbar-in-a-submenu-qt
     ui->accountsMenu->setStyleSheet("QMenu { menu-scrollable: 1; }");
@@ -473,6 +596,9 @@ void MainWindow::retranslateUi()
     }
 
     m_changeIconButton->setToolTip(ui->actionChangeInstIcon->toolTip());
+
+    // Prism Modern: strings of the library bar and detail panel
+    retranslateModernUi();
 
     // replace the %1 with the launcher display name in some actions
     if (helpMenuButton->toolTip().contains("%1"))
@@ -921,6 +1047,7 @@ void MainWindow::addInstance(const QString& url, const QMap<QString, QString>& e
     }
 
     NewInstanceDialog newInstDlg(groupName, url, extra_info, this);
+    ModernOverlay::present(&newInstDlg);  // Prism Modern: in-window panel when possible
     if (!newInstDlg.exec())
         return;
 
@@ -1433,7 +1560,7 @@ void MainWindow::globalSettingsClosed()
     updateCatState();
     // This needs to be done to prevent UI elements disappearing in the event the config is changed
     // but Prism Launcher exits abnormally, causing the window state to never be saved:
-    APPLICATION->settings()->set("MainWindowState", QString::fromUtf8(saveState().toBase64()));
+    APPLICATION->settings()->set("MainWindowState", QString::fromUtf8(saveState(kWindowStateVersion).toBase64()));
     update();
 }
 
@@ -1669,8 +1796,24 @@ void MainWindow::on_actionViewInstanceScreenshotsFolder_triggered()
 
 void MainWindow::closeEvent(QCloseEvent* event)
 {
+    // Prism Modern: the instance page's editor goes with the window (it saves and unregisters itself),
+    // and the library layout is what gets saved, not the page's (no detail panel).
+    if (auto* window = m_instancePage ? m_instancePage->instanceWindow() : nullptr) {
+        m_swappingPage = true;
+        window->close();
+        m_swappingPage = false;
+        m_instancePage->setInstanceWindow(nullptr);
+        window->hide();
+    }
+    if (m_centralStack && m_centralStack->currentWidget() != m_library) {
+        m_centralStack->setCurrentWidget(m_library);
+        ui->instanceToolBar->setVisible(m_panelWasVisible);
+    }
+    // in-window panels: their content closes normally (otherwise an editor would keep the app running unseen)
+    qDeleteAll(findChildren<ModernOverlay*>(Qt::FindDirectChildrenOnly));
+
     // Save the window state and geometry.
-    APPLICATION->settings()->set("MainWindowState", QString::fromUtf8(saveState().toBase64()));
+    APPLICATION->settings()->set("MainWindowState", QString::fromUtf8(saveState(kWindowStateVersion).toBase64()));
     APPLICATION->settings()->set("MainWindowGeometry", QString::fromUtf8(saveGeometry().toBase64()));
     event->accept();
     emit isClosing();
@@ -1772,6 +1915,9 @@ void MainWindow::instanceChanged(const QModelIndex& current, [[maybe_unused]] co
         m_statusLeft->setText(m_selectedInstance->getStatusbarDescription());
         updateStatusCenter();
         updateInstanceToolIcon(m_selectedInstance->iconKey());
+        // Prism Modern: fresh cover / stats for the detail panel
+        InstanceMetaCache::instance()->refresh(m_selectedInstance);
+        updateInstanceDetails();
 
         updateLaunchButton();
 
@@ -1812,6 +1958,7 @@ void MainWindow::selectionBad()
     updateLaunchButton();
     m_nameLabel->setText(tr("No Instance Selected"));
     updateInstanceToolIcon("default");
+    updateInstanceDetails();
 
     // ...and then see if we can enable the previously selected instance
     setSelectedInstanceById(APPLICATION->settings()->get("SelectedInstance").toString());
@@ -1917,4 +2064,374 @@ void MainWindow::handleInstanceRename(const QString& before, const QString& afte
     if (syncGroup) {
         APPLICATION->instances()->setInstanceGroup(newID, origGroup);
     }
+}
+
+// Prism Modern: detail panel contents for the selected instance
+void MainWindow::updateInstanceDetails()
+{
+    if (!m_cover) {
+        return;
+    }
+    if (!m_selectedInstance) {
+        m_cover->setCover(QPixmap(), QColor(), QPixmap());
+        m_metaLabel->clear();
+        m_statsLabel->setText(tr("Select an instance to see its details."));
+        return;
+    }
+    const InstanceMeta& meta = InstanceMetaCache::instance()->get(m_selectedInstance);
+    const QPixmap icon = APPLICATION->icons()->getIcon(m_selectedInstance->iconKey()).pixmap(QSize(128, 128), devicePixelRatioF());
+    m_cover->setCover(meta.coverPix(), meta.loaded ? meta.loaderColor() : QColor(), icon);
+
+    if (meta.loaded) {
+        QString loader = meta.loaderName().toHtmlEscaped();
+        if (!meta.loaderVersion.isEmpty()) {
+            loader += QStringLiteral(" <span style='color:%1'>%2</span>")
+                          .arg(palette().color(QPalette::PlaceholderText).name(), meta.loaderVersion.toHtmlEscaped());
+        }
+        QString text = QStringLiteral("<span style='color:%1'>&#9679;</span>&nbsp;%2").arg(meta.loaderColor().name(), loader);
+        if (!meta.mcVersion.isEmpty()) {
+            // breakable space before the dot, so a long loader version wraps nicely in the narrow panel
+            text += QStringLiteral(" &middot;&nbsp;MC&nbsp;%1").arg(meta.mcVersion.toHtmlEscaped());
+        }
+        m_metaLabel->setText(text);
+    } else {
+        m_metaLabel->setText(QStringLiteral("&nbsp;"));
+    }
+
+    const bool noDays = APPLICATION->settings()->get("ShowGameTimeWithoutDays").toBool();
+    QStringList stats;
+    if (meta.modCount >= 0) {
+        stats << tr("%n mod(s)", "", meta.modCount);
+    }
+    if (m_selectedInstance->totalTimePlayed() > 0) {
+        stats << tr("%1 played").arg(Time::prettifyDuration(m_selectedInstance->totalTimePlayed(), noDays));
+    }
+    QString text = stats.join(QStringLiteral("  ·  "));
+    if (m_selectedInstance->lastLaunch() > 0) {
+        const auto last = QDateTime::fromMSecsSinceEpoch(m_selectedInstance->lastLaunch());
+        text += QStringLiteral("\n") + tr("Last played %1").arg(QLocale().toString(last.date(), QLocale::ShortFormat));
+    }
+    m_statsLabel->setText(text);
+}
+
+// BEGIN: Prism Modern instance page & launch animation
+
+QRect MainWindow::contentArea() const
+{
+    // everything right of the side rail, between the top and the news / status bars
+    const QRect central = centralWidget()->geometry();
+    return QRect(central.left(), central.top(), width() - central.left(), central.height());
+}
+
+QRect MainWindow::cardRect(const QString& id) const
+{
+    const QModelIndex source = APPLICATION->instances()->getInstanceIndexById(id);
+    if (!source.isValid() || !view->isVisible()) {
+        return {};
+    }
+    const QRect r = view->visualRect(proxymodel->mapFromSource(source));
+    if (!r.isValid() || !view->viewport()->rect().intersects(r)) {
+        return {};
+    }
+    return QRect(view->viewport()->mapTo(this, r.topLeft()), r.size());
+}
+
+void MainWindow::openInstancePage(BaseInstance* inst)
+{
+    auto* minecraft = dynamic_cast<MinecraftInstance*>(inst);
+    if (!minecraft || !minecraft->canEdit()) {
+        return;
+    }
+    m_pageOrigin = cardRect(inst->id());
+    APPLICATION->showInstanceWindow(minecraft);
+    m_pageOrigin = QRect();
+}
+
+bool MainWindow::hostsInstanceWindow(const InstanceWindow* window) const
+{
+    return window && m_instancePage && m_instancePage->instanceWindow() == window;
+}
+
+bool MainWindow::embedInstanceWindow(InstanceWindow* window)
+{
+    if (!m_instancePage || !window || !APPLICATION->settings()->get("UIInstancePage").toBool() || !isVisible() || isMinimized()) {
+        return false;
+    }
+    const bool wasOnPage = m_centralStack->currentWidget() == m_instancePage;
+    const QRect area = contentArea();
+    const QPixmap from = ModernAnimations::enabled() ? grab(area) : QPixmap();
+
+    // one instance page at a time: the previous instance's editor closes (and saves)
+    if (auto* old = m_instancePage->instanceWindow()) {
+        m_swappingPage = true;
+        old->close();
+        m_swappingPage = false;
+        if (m_instancePage->instanceWindow() == old && old->isVisible()) {
+            return false;  // it refused to close (unsaved changes the user wants to keep)
+        }
+    }
+
+    setSelectedInstanceById(window->instanceId());
+    m_instancePage->setInstanceWindow(window);
+    connect(window, &InstanceWindow::isClosing, this, [this, window] {
+        if (!m_swappingPage && m_instancePage->instanceWindow() == window) {
+            leaveInstancePage();
+        }
+    });
+    window->selectOverviewPage();
+
+    if (!wasOnPage) {
+        m_panelWasVisible = ui->instanceToolBar->isVisible();
+    }
+    ui->instanceToolBar->hide();
+    m_centralStack->setCurrentWidget(m_instancePage);
+    layout()->activate();
+    ModernAnimations::zoomFrom(this, from, wasOnPage ? QRect() : m_pageOrigin, wasOnPage ? 220 : 360, area);
+    return true;
+}
+
+void MainWindow::revealInstancePage()
+{
+    if (isMinimized()) {
+        showNormal();
+    }
+    if (m_centralStack->currentWidget() != m_instancePage) {
+        const QRect area = contentArea();
+        const QPixmap from = ModernAnimations::enabled() ? grab(area) : QPixmap();
+        m_panelWasVisible = ui->instanceToolBar->isVisible();
+        ui->instanceToolBar->hide();
+        m_centralStack->setCurrentWidget(m_instancePage);
+        layout()->activate();
+        ModernAnimations::zoomFrom(this, from, QRect(), 220, area);
+    }
+    raise();
+    activateWindow();
+}
+
+void MainWindow::leaveInstancePage()
+{
+    auto* window = m_instancePage->instanceWindow();
+    const QString id = window ? window->instanceId() : QString();
+    const QRect area = contentArea();
+    const QPixmap from = isVisible() && ModernAnimations::enabled() ? grab(area) : QPixmap();
+    m_instancePage->setInstanceWindow(nullptr);
+    if (window) {
+        window->hide();  // deleted by Qt once its close finishes
+    }
+    m_centralStack->setCurrentWidget(m_library);
+    ui->instanceToolBar->setVisible(m_panelWasVisible);
+    layout()->activate();
+    if (!id.isEmpty()) {
+        setSelectedInstanceById(id);
+        view->scrollTo(proxymodel->mapFromSource(APPLICATION->instances()->getInstanceIndexById(id)));
+    }
+    if (!from.isNull()) {
+        const QRect target = cardRect(id);
+        ModernAnimations::zoomTo(this, from, target, target.isValid() ? 300 : 220, area);
+    }
+    view->setFocus();
+}
+
+void MainWindow::buildInstanceMenu(QMenu* menu)
+{
+    // same actions as the card's context menu, for the instance shown in the page
+    if (auto* inst = m_instancePage->instance(); inst && (!m_selectedInstance || m_selectedInstance->id() != inst->id())) {
+        setSelectedInstanceById(inst->id());
+    }
+    if (!m_selectedInstance) {
+        return;
+    }
+    QList<QAction*> actions = ui->fileMenu->actions();
+    // remove the add instance action, launcher settings action and close action
+    actions.removeFirst();
+    actions.removeLast();
+    actions.removeLast();
+    actions.prepend(ui->actionChangeInstIcon);
+    actions.prepend(ui->actionRenameInstance);
+    menu->addActions(actions);
+}
+
+void MainWindow::startLaunchSplash(BaseInstance* instance)
+{
+    if (!instance || !APPLICATION->settings()->get("UILaunchAnimation").toBool() || !isVisible() || isMinimized()) {
+        return;
+    }
+    QRect origin;
+    if (m_centralStack->currentWidget() == m_instancePage && m_instancePage->instance() == instance) {
+        const QRect hero = m_instancePage->heroRect();
+        origin = QRect(m_instancePage->mapTo(this, hero.topLeft()), hero.size());
+    } else {
+        origin = cardRect(instance->id());
+    }
+    LaunchSplash::start(this, instance, origin);
+}
+
+// END: Prism Modern instance page & launch animation
+
+// Prism Modern: search / loader filter / sort bar above the instance grid
+QWidget* MainWindow::createLibraryBar()
+{
+    auto* bar = new QWidget(this);
+    bar->setObjectName(QStringLiteral("libraryBar"));
+    auto* layout = new QHBoxLayout(bar);
+    layout->setContentsMargins(16, 12, 16, 6);
+    layout->setSpacing(8);
+
+    m_searchEdit = new QLineEdit(bar);
+    m_searchEdit->setObjectName(QStringLiteral("librarySearch"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setMinimumWidth(220);
+    connect(m_searchEdit, &QLineEdit::textChanged, proxymodel, &InstanceProxyModel::setSearchTerm);
+    layout->addWidget(m_searchEdit, 1);
+
+    m_loaderFilter = new QComboBox(bar);
+    m_loaderFilter->addItem(QString(), QString());  // text set in retranslateModernUi()
+    m_loaderFilter->addItem(QStringLiteral("Vanilla"), QStringLiteral("vanilla"));
+    for (const auto loader : { ModLoaderType(ModLoaderType::Fabric), ModLoaderType(ModLoaderType::Quilt),
+                               ModLoaderType(ModLoaderType::Forge), ModLoaderType(ModLoaderType::NeoForge) }) {
+        m_loaderFilter->addItem(loader.displayName(), loader.toString());
+    }
+    m_loaderFilter->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    connect(m_loaderFilter, &QComboBox::currentIndexChanged, this,
+            [this] { proxymodel->setLoaderFilter(m_loaderFilter->currentData().toString()); });
+    layout->addWidget(m_loaderFilter);
+
+    m_sortBox = new QComboBox(bar);
+    m_sortBox->addItem(QString(), QStringLiteral("Name"));
+    m_sortBox->addItem(QString(), QStringLiteral("LastLaunch"));
+    m_sortBox->addItem(QString(), QStringLiteral("Playtime"));
+    m_sortBox->setCurrentIndex(qMax(0, m_sortBox->findData(APPLICATION->settings()->get("InstSortMode").toString())));
+    m_sortBox->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    connect(m_sortBox, &QComboBox::currentIndexChanged, this, [this] {
+        APPLICATION->settings()->set("InstSortMode", m_sortBox->currentData().toString());
+        proxymodel->invalidate();
+        proxymodel->sort(0);
+    });
+    layout->addWidget(m_sortBox);
+
+    // Ctrl+F focuses the search, Escape clears it
+    auto* find = new QShortcut(QKeySequence::Find, this);
+    connect(find, &QShortcut::activated, this, [this] {
+        m_searchEdit->setFocus();
+        m_searchEdit->selectAll();
+    });
+    auto* clear = new QShortcut(QKeySequence(Qt::Key_Escape), m_searchEdit);
+    clear->setContext(Qt::WidgetShortcut);
+    connect(clear, &QShortcut::activated, m_searchEdit, &QLineEdit::clear);
+    retranslateModernUi();
+    return bar;
+}
+
+void MainWindow::retranslateModernUi()
+{
+    if (!m_searchEdit) {
+        return;
+    }
+    m_searchEdit->setPlaceholderText(tr("Search instances..."));
+    m_loaderFilter->setItemText(0, tr("All loaders"));
+    m_sortBox->setItemText(0, tr("Name"));
+    m_sortBox->setItemText(1, tr("Last played"));
+    m_sortBox->setItemText(2, tr("Playtime"));
+    m_sortBox->setToolTip(tr("Sort instances by"));
+    updateInstanceDetails();
+}
+
+void MainWindow::runDevScreenshots(const QString& dir)
+{
+    QDir().mkpath(dir);
+    auto shot = [this, dir](const QString& name) {
+        grab().save(QDir(dir).filePath(name + ".png"));
+        qInfo() << "[devshot]" << name;
+    };
+    auto hoverAt = [this](int row) {
+        const QModelIndex index = proxymodel->index(row, 0);
+        const QPoint pos = view->visualRect(index).center() + QPoint(0, 10);
+        QMouseEvent move(QEvent::MouseMove, QPointF(pos), QPointF(view->viewport()->mapToGlobal(pos)), Qt::NoButton, Qt::NoButton,
+                         Qt::NoModifier);
+        QApplication::sendEvent(view->viewport(), &move);
+    };
+    auto instAt = [this](int row) -> BaseInstance* {
+        return APPLICATION->instances()->getInstanceById(proxymodel->index(row, 0).data(InstanceList::InstanceIDRole).toString());
+    };
+    struct Step {
+        int delay;
+        std::function<void()> run;
+    };
+    auto steps = std::make_shared<QList<Step>>(QList<Step>{
+        { 1800, [=, this] { shot("01-main"); } },
+        { 100, [=, this] { view->setCurrentIndex(proxymodel->index(1, 0)); } },
+        { 700, [=, this] { shot("02-selected"); } },
+        { 100, [=, this] { hoverAt(2); } },
+        { 400, [=, this] { shot("03-hover"); } },
+        { 100, [=, this] { m_searchEdit->setText(QStringLiteral("craft")); } },
+        { 500, [=, this] { shot("04-search"); } },
+        { 100, [=, this] { m_searchEdit->clear(); m_loaderFilter->setCurrentIndex(m_loaderFilter->findData("fabric")); } },
+        { 500, [=, this] { shot("05-filter-fabric"); } },
+        { 100, [=, this] { m_loaderFilter->setCurrentIndex(0); resize(1000, 640); } },
+        { 500, [=, this] { shot("06-small-window"); } },
+        { 100, [=, this] { resize(1360, 820); QTimer::singleShot(0, this, [this] { on_actionSettings_triggered(); }); } },
+        { 900, [=, this] { shot("07-settings"); } },
+        { 100, [=, this] {
+             for (auto* w : findChildren<QDialog*>()) {
+                 w->close();
+             }
+         } },
+        { 600, [=, this] { shot("08-after-settings"); } },
+        { 100, [=, this] { openInstancePage(instAt(1)); } },
+        { 120, [=, this] { shot("09a-page-zoom"); } },
+        { 700, [=, this] { shot("09b-page"); } },
+        { 100, [=, this] { if (auto* w = m_instancePage->instanceWindow()) w->selectPage("settings"); } },
+        { 500, [=, this] { shot("09c-page-settings"); } },
+        { 100, [=, this] { if (auto* w = m_instancePage->instanceWindow()) w->selectPage("mods"); } },
+        { 500, [=, this] { shot("09d-page-mods"); } },
+        { 100, [=, this] { resize(1000, 640); } },
+        { 500, [=, this] { shot("09e-page-small"); } },
+        { 100, [=, this] { resize(1360, 820); } },
+        { 300, [=, this] {
+             startLaunchSplash(m_instancePage->instance());
+             // fake game log, to see the log box
+             auto* log = new LogModel(this);
+             for (auto* s : findChildren<LaunchSplash*>()) s->attachLog(log);
+             log->append(MessageLevel::Launcher, QStringLiteral("Launched instance in online mode"));
+             log->append(MessageLevel::Info, QStringLiteral("[12:00:01] [main/INFO]: Loading Minecraft 1.21.4 with Fabric Loader 0.16.10"));
+             log->append(MessageLevel::Warning, QStringLiteral("[12:00:02] [main/WARN]: Mod 'sodium' uses a deprecated mixin config option that is a very long line to check the elision"));
+             for (int i = 0; i < 6; ++i)
+                 log->append(MessageLevel::Info, QStringLiteral("[12:00:0%1] [Worker-Main-%1/INFO]: Loading mod resources...").arg(i + 3));
+             log->append(MessageLevel::Error, QStringLiteral("[12:00:09] [main/ERROR]: Failed to load optional dependency"));
+         } },
+        { 200, [=, this] { shot("10a-splash-zoom"); } },
+        { 1200, [=, this] { shot("10b-splash"); } },
+        { 100, [=, this] {
+             for (auto* s : findChildren<LaunchSplash*>()) s->dismiss();
+         } },
+        { 150, [=, this] { shot("10c-splash-fade"); } },
+        { 600, [=, this] { shot("10d-after-splash"); } },
+        { 100, [=, this] { emit m_instancePage->backRequested(); } },
+        { 120, [=, this] { shot("10e-back-zoom"); } },
+        { 600, [=, this] { shot("10f-library"); } },
+        { 100, [=, this] { startLaunchSplash(instAt(4)); } },
+        { 1300, [=, this] { shot("10g-splash-from-card"); } },
+        { 100, [=, this] {
+             for (auto* s : findChildren<LaunchSplash*>()) s->dismiss();
+         } },
+        { 600, [=, this] { on_actionEditInstance_triggered(); } },
+        { 700, [=, this] { shot("10h-edit-action"); } },
+        { 100, [=, this] { emit m_instancePage->backRequested(); } },
+        { 600, [=, this] { shot("10i-after-edit"); } },
+        { 100, [=, this] { openInstancePage(instAt(2)); } },
+        { 700, [=, this] { shot("11-page-before-close"); } },
+        // closing the main window while a page is open must cleanly close the embedded editor (the app then quits)
+        { 100, [=, this] { qInfo() << "[devshot] done"; close(); } },
+        { 3000, [=, this] { qInfo() << "[devshot] still running after close"; QApplication::exit(3); } },
+    });
+    auto runNext = std::make_shared<std::function<void(int)>>();
+    *runNext = [this, steps, runNext](int i) {
+        if (i >= steps->size())
+            return;
+        QTimer::singleShot((*steps)[i].delay, this, [steps, runNext, i] {
+            (*steps)[i].run();
+            (*runNext)(i + 1);
+        });
+    };
+    (*runNext)(0);
 }

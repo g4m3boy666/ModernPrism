@@ -63,6 +63,8 @@ class PageContainer : public QWidget, public BasePageContainer {
     void addButtons(QLayout* buttons);
 
     void useSidebarStyle(bool sidebar);
+    /// Prism Modern: pages as a row of horizontal tabs above the page (no side list, no header)
+    void useTabStyle();
 
     void setSaveOnPageChange(bool save) { m_saveOnPageChange = save; }
 
@@ -118,5 +120,7 @@ class PageContainer : public QWidget, public BasePageContainer {
     QListView* m_pageList;
     QLabel* m_header;
     QGridLayout* m_layout;
+    QLayout* m_headerLayout = nullptr;
     bool m_saveOnPageChange = false;
+    bool m_tabStyle = false;
 };

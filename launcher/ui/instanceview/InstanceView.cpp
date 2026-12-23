@@ -45,11 +45,16 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPersistentModelIndex>
+#include <QPropertyAnimation>
+#include <QWheelEvent>
 #include <QScrollBar>
 #include <QtMath>
 
+#include "InstanceDelegate.h"
+#include "InstanceMetaCache.h"
 #include "VisualGroup.h"
 #include "ui/themes/CatPainter.h"
+#include "ui/ModernAnimations.h"
 #include "ui/themes/ThemeManager.h"
 
 #include <Application.h>
@@ -64,6 +69,144 @@ InstanceView::InstanceView(QWidget* parent) : QAbstractItemView(parent)
     setPaintCat(APPLICATION->settings()->get("TheCat").toBool());
     connect(verticalScrollBar(), &QScrollBar::valueChanged, viewport(), QOverload<>::of(&QWidget::update));
     connect(horizontalScrollBar(), &QScrollBar::valueChanged, viewport(), QOverload<>::of(&QWidget::update));
+
+    // Prism Modern: hover tracking + animation tick (~60 fps, only runs while something animates)
+    setMouseTracking(true);
+    viewport()->setMouseTracking(true);
+    viewport()->setAttribute(Qt::WA_Hover, true);
+    m_hoverTimer.setInterval(16);
+    m_hoverTimer.setTimerType(Qt::PreciseTimer);
+    connect(&m_hoverTimer, &QTimer::timeout, this, &InstanceView::stepHoverAnimation);
+
+    // Prism Modern: repaint when background-loaded card data (cover, loader, version) arrives
+    connect(InstanceMetaCache::instance(), &InstanceMetaCache::metaUpdated, viewport(), QOverload<>::of(&QWidget::update));
+}
+
+bool InstanceView::playHitTest(const QModelIndex& index, const QPoint& pos) const
+{
+    if (!index.isValid())
+        return false;
+    auto* instance = static_cast<BaseInstance*>(index.data(InstanceList::InstancePointerRole).value<void*>());
+    if (!instance || instance->isRunning())
+        return false;
+    const QRect play = ListViewDelegate::playButtonRect(visualRect(index), font());
+    // generous, round hit area
+    const QPointF d = QPointF(pos) - QRectF(play).center();
+    const qreal r = play.width() / 2.0 + 4;
+    return d.x() * d.x() + d.y() * d.y() <= r * r;
+}
+
+qreal InstanceView::hoverProgress(const QModelIndex& index) const
+{
+    return m_hoverProgress.value(QPersistentModelIndex(index), 0.0);
+}
+
+void InstanceView::setHoverIndex(const QModelIndex& index)
+{
+    if (QPersistentModelIndex(index) == m_hoverIndex) {
+        return;
+    }
+    if (m_hoverIndex.isValid()) {
+        viewport()->update(visualRect(m_hoverIndex).adjusted(-8, -8, 8, 8));
+    }
+    m_hoverIndex = QPersistentModelIndex(index);
+    if (index.isValid()) {
+        if (!m_hoverProgress.contains(m_hoverIndex)) {
+            m_hoverProgress.insert(m_hoverIndex, 0.0);
+        }
+        if (!ModernAnimations::enabled()) {
+            m_hoverProgress[m_hoverIndex] = 1.0;
+        }
+    }
+    if (!ModernAnimations::enabled()) {
+        // drop every idle item immediately
+        for (auto it = m_hoverProgress.begin(); it != m_hoverProgress.end();) {
+            if (it.key() != m_hoverIndex) {
+                it = m_hoverProgress.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        viewport()->update();
+        return;
+    }
+    if (!m_hoverTimer.isActive()) {
+        m_hoverClock.start();
+        m_hoverTimer.start();
+    }
+}
+
+void InstanceView::stepHoverAnimation()
+{
+    constexpr qreal inDurationMs = 140.0;
+    constexpr qreal outDurationMs = 220.0;
+    const qreal elapsed = qBound<qreal>(1.0, m_hoverClock.restart(), 64.0);
+
+    bool animating = false;
+    for (auto it = m_hoverProgress.begin(); it != m_hoverProgress.end();) {
+        if (!it.key().isValid()) {
+            it = m_hoverProgress.erase(it);
+            continue;
+        }
+        const bool hovered = it.key() == m_hoverIndex;
+        qreal value = it.value();
+        if (hovered) {
+            value = qMin(1.0, value + elapsed / inDurationMs);
+        } else {
+            value = qMax(0.0, value - elapsed / outDurationMs);
+        }
+        it.value() = value;
+        viewport()->update(visualRect(it.key()).adjusted(-8, -8, 8, 8));
+        if (!hovered && value <= 0.0) {
+            it = m_hoverProgress.erase(it);
+            continue;
+        }
+        if ((hovered && value < 1.0) || (!hovered && value > 0.0)) {
+            animating = true;
+        }
+        ++it;
+    }
+    if (!animating) {
+        m_hoverTimer.stop();
+    }
+}
+
+void InstanceView::leaveEvent(QEvent* event)
+{
+    m_hoverPlay = false;
+    viewport()->unsetCursor();
+    setHoverIndex(QModelIndex());
+    QAbstractItemView::leaveEvent(event);
+}
+
+void InstanceView::wheelEvent(QWheelEvent* event)
+{
+    // Touchpads already deliver smooth pixel deltas; only smooth out mouse wheel notches.
+    if (!ModernAnimations::enabled() || !event->pixelDelta().isNull() || event->angleDelta().y() == 0 ||
+        event->modifiers() != Qt::NoModifier) {
+        QAbstractItemView::wheelEvent(event);
+        return;
+    }
+
+    auto* bar = verticalScrollBar();
+    if (!m_scrollAnimation) {
+        m_scrollAnimation = new QPropertyAnimation(bar, "value", this);
+        m_scrollAnimation->setEasingCurve(ModernAnimations::easing());
+        m_scrollAnimation->setDuration(260);
+    }
+    const bool running = m_scrollAnimation->state() == QAbstractAnimation::Running;
+    const int base = running ? m_scrollTarget : bar->value();
+    const int step = QApplication::wheelScrollLines() * 40;
+    m_scrollTarget = qBound(bar->minimum(), base - event->angleDelta().y() * step / 120, bar->maximum());
+
+    m_scrollAnimation->stop();
+    m_scrollAnimation->setStartValue(bar->value());
+    m_scrollAnimation->setEndValue(m_scrollTarget);
+    m_scrollAnimation->start();
+
+    // keep hover in sync while the content moves under the cursor
+    setHoverIndex(indexAt(viewport()->mapFromGlobal(QCursor::pos())));
+    event->accept();
 }
 
 InstanceView::~InstanceView()
@@ -247,17 +390,21 @@ QString InstanceView::groupNameAt(const QPoint& point)
 
 int InstanceView::calculateItemsPerRow() const
 {
-    return qFloor((qreal)(contentWidth()) / (qreal)(itemWidth() + m_spacing));
+    // Prism Modern: as many base-size cards as fit; itemWidth() then stretches them to fill the row
+    return qMax(1, qFloor((qreal)(contentWidth() + m_spacing) / (qreal)(m_itemWidth + m_spacing)));
 }
 
 int InstanceView::contentWidth() const
 {
-    return width() - m_leftMargin - m_rightMargin;
+    return viewport()->width() - m_leftMargin - m_rightMargin;
 }
 
 int InstanceView::itemWidth() const
 {
-    return m_itemWidth;
+    // Prism Modern: responsive grid, cards grow to use the whole row (up to 40% wider)
+    const int n = m_currentItemsPerRow > 0 ? m_currentItemsPerRow : calculateItemsPerRow();
+    const int stretched = (contentWidth() - (n - 1) * m_spacing) / n;
+    return qBound(m_itemWidth, stretched, m_itemWidth * 7 / 5);
 }
 
 void InstanceView::mousePressEvent(QMouseEvent* event)
@@ -268,6 +415,15 @@ void InstanceView::mousePressEvent(QMouseEvent* event)
     QPoint geometryPos = event->pos() + offset();
 
     QPersistentModelIndex index = indexAt(visualPos);
+
+    // Prism Modern: one-click play button on cards
+    if (event->button() == Qt::LeftButton && playHitTest(index, visualPos)) {
+        selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect);
+        m_pressedIndex = QModelIndex();  // so the release is not also a click on the card
+        emit launchRequested(index);
+        event->accept();
+        return;
+    }
 
     m_pressedIndex = index;
     m_pressedAlreadySelected = selectionModel()->isSelected(m_pressedIndex);
@@ -309,6 +465,19 @@ void InstanceView::mousePressEvent(QMouseEvent* event)
 void InstanceView::mouseMoveEvent(QMouseEvent* event)
 {
     executeDelayedItemsLayout();
+
+    if (event->buttons() == Qt::NoButton) {
+        const QModelIndex hovered = indexAt(event->pos());
+        setHoverIndex(hovered);
+        const bool overPlay = playHitTest(hovered, event->pos());
+        if (overPlay != m_hoverPlay) {
+            m_hoverPlay = overPlay;
+            viewport()->setCursor(overPlay ? Qt::PointingHandCursor : Qt::ArrowCursor);
+            viewport()->update(visualRect(hovered).adjusted(-8, -8, 8, 8));
+        }
+    } else {
+        setHoverIndex(QModelIndex());
+    }
 
     QPoint topLeft;
     QPoint visualPos = event->pos();
@@ -442,7 +611,7 @@ void InstanceView::setPaintCat(bool visible)
     }
 }
 
-void InstanceView::paintEvent([[maybe_unused]] QPaintEvent* event)
+void InstanceView::paintEvent(QPaintEvent* event)
 {
     executeDelayedItemsLayout();
 
@@ -457,42 +626,61 @@ void InstanceView::paintEvent([[maybe_unused]] QPaintEvent* event)
     option.widget = this;
 
     if (model()->rowCount() == 0) {
+        // Prism Modern: friendlier empty state card
         painter.save();
-        QString emptyString = tr("Welcome!") + "\n" + tr("Click \"Add Instance\" to get started.");
-
-        // calculate the rect for the overlay
         painter.setRenderHint(QPainter::Antialiasing, true);
-        QFont font("sans", 20);
-        font.setBold(true);
 
-        QRect bounds = viewport()->geometry();
-        bounds.moveTop(0);
-        auto innerBounds = bounds;
-        innerBounds.adjust(10, 10, -10, -10);
+        const QPalette& pal = QApplication::palette();
+        const QString title = tr("Welcome!");
+        const QString subtitle = tr("Click \"Add Instance\" to get started.");
 
-        QColor background = QApplication::palette().color(QPalette::WindowText);
-        QColor foreground = QApplication::palette().color(QPalette::Base);
-        foreground.setAlpha(190);
-        painter.setFont(font);
-        auto fontMetrics = painter.fontMetrics();
-        auto textRect = fontMetrics.boundingRect(innerBounds, Qt::AlignHCenter | Qt::TextWordWrap, emptyString);
-        textRect.moveCenter(bounds.center());
+        QFont titleFont = font();
+        titleFont.setWeight(QFont::Bold);
+        titleFont.setPointSizeF(qMax<qreal>(titleFont.pointSizeF(), 9.0) * 1.9);
+        QFont subFont = font();
+        subFont.setPointSizeF(qMax<qreal>(subFont.pointSizeF(), 9.0) * 1.1);
 
-        auto wrapRect = textRect;
-        wrapRect.adjust(-10, -10, 10, 10);
+        const QFontMetrics tfm(titleFont), sfm(subFont);
+        const int innerW = qMin(viewport()->width() - 60, qMax(tfm.horizontalAdvance(title), sfm.horizontalAdvance(subtitle)) + 40);
+        const QRect subRect = sfm.boundingRect(QRect(0, 0, innerW, 1000), Qt::AlignHCenter | Qt::TextWordWrap, subtitle);
+        const int innerH = tfm.height() + 10 + subRect.height();
 
-        // check if we are allowed to draw in our area
-        if (!event->rect().intersects(wrapRect)) {
+        QRect card(0, 0, innerW + 56, innerH + 56);
+        card.moveCenter(viewport()->rect().center());
+        if (!event->rect().intersects(card)) {
+            painter.restore();
             return;
         }
 
-        painter.setBrush(QBrush(background));
-        painter.setPen(foreground);
-        painter.drawRoundedRect(wrapRect, 5.0, 5.0);
+        QColor bg = pal.color(QPalette::Base);
+        QColor border = pal.color(QPalette::Text);
+        border.setAlphaF(0.10f);
+        for (int i = 6; i >= 1; --i) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(0, 0, 0, 6 * (7 - i)));
+            painter.drawRoundedRect(QRectF(card).adjusted(-i, -i + 4, i, i + 4), 20 + i, 20 + i);
+        }
+        painter.setBrush(bg);
+        painter.setPen(QPen(border, 1));
+        painter.drawRoundedRect(QRectF(card), 20, 20);
 
-        painter.setPen(foreground);
-        painter.setFont(font);
-        painter.drawText(textRect, Qt::AlignHCenter | Qt::TextWordWrap, emptyString);
+        // accent bar
+        QColor accent = pal.color(QPalette::Highlight);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(accent);
+        painter.drawRoundedRect(QRectF(card.center().x() - 22, card.top() + 16, 44, 4), 2, 2);
+
+        QRect titleRect(card.left(), card.top() + 30, card.width(), tfm.height());
+        painter.setFont(titleFont);
+        painter.setPen(pal.color(QPalette::Text));
+        painter.drawText(titleRect, Qt::AlignHCenter | Qt::AlignVCenter, title);
+
+        QColor muted = pal.color(QPalette::Text);
+        muted.setAlphaF(0.65f);
+        painter.setFont(subFont);
+        painter.setPen(muted);
+        QRect sr(card.left() + 28, titleRect.bottom() + 10, card.width() - 56, subRect.height() + 4);
+        painter.drawText(sr, Qt::AlignHCenter | Qt::TextWordWrap, subtitle);
 
         painter.restore();
         return;
@@ -509,7 +697,11 @@ void InstanceView::paintEvent([[maybe_unused]] QPaintEvent* event)
         option.rect.setHeight(height);
         option.rect.setLeft(m_leftMargin);
         option.rect.setRight(wpWidth - m_rightMargin);
-        category->drawHeader(&painter, option);
+        // Prism Modern: only paint what is dirty (hover animations repaint tiny regions ~60x/s)
+        const QRect headerRect(option.rect.left(), y, option.rect.width(), VisualGroup::headerHeight());
+        if (event->rect().intersects(headerRect)) {
+            category->drawHeader(&painter, option);
+        }
         option.rect = backup;
     }
 
@@ -520,13 +712,19 @@ void InstanceView::paintEvent([[maybe_unused]] QPaintEvent* event)
         }
         Qt::ItemFlags flags = index.flags();
         option.rect = visualRect(index);
+        // Prism Modern: skip cards outside the dirty region (+ room for the shadow / hover lift)
+        if (!event->rect().intersects(option.rect.adjusted(-8, -8, 8, 8))) {
+            continue;
+        }
         option.features |= QStyleOptionViewItem::WrapText;
         if (flags & Qt::ItemIsSelectable && selectionModel()->isSelected(index)) {
             option.state |= selectionModel()->isSelected(index) ? QStyle::State_Selected : QStyle::State_None;
         } else {
             option.state &= ~QStyle::State_Selected;
         }
+        option.state &= ~(QStyle::State_HasFocus | QStyle::State_MouseOver);
         option.state |= (index == currentIndex()) ? QStyle::State_HasFocus : QStyle::State_None;
+        option.state |= (index == m_hoverIndex) ? QStyle::State_MouseOver : QStyle::State_None;
         if (!(flags & Qt::ItemIsEnabled)) {
             option.state &= ~QStyle::State_Enabled;
         }
@@ -573,7 +771,10 @@ void InstanceView::resizeEvent([[maybe_unused]] QResizeEvent* event)
         m_currentItemsPerRow = newItemsPerRow;
         updateGeometries();
     } else {
+        // same column count, but the stretched card width changed
+        m_geometryCache.clear();
         updateScrollbar();
+        viewport()->update();
     }
 }
 
@@ -711,8 +912,8 @@ QRect InstanceView::geometryRect(const QModelIndex& index) const
 
     QRect out;
     out.setTop(cat->verticalPosition() + cat->headerHeight() + 5 + cat->rowTopOf(index));
-    out.setLeft(m_spacing + x * (itemWidth() + m_spacing));
-    out.setSize(itemDelegate()->sizeHint(option, index));
+    out.setLeft(m_leftMargin + x * (itemWidth() + m_spacing));
+    out.setSize(QSize(itemWidth(), itemDelegate()->sizeHint(option, index).height()));
     m_geometryCache.insert(row, new QRect(out));
     return out;
 }

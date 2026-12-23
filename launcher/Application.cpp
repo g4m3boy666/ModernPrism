@@ -80,6 +80,8 @@
 
 #include "ui/pagedialog/PageDialog.h"
 
+#include "ui/ModernAnimations.h"
+#include "ui/ModernOverlay.h"
 #include "ui/themes/ThemeManager.h"
 
 #include "ApplicationMessage.h"
@@ -647,6 +649,10 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
         // Theming
         m_settings->registerSetting("IconTheme", QString());
         m_settings->registerSetting("ApplicationTheme", QString());
+        m_settings->registerSetting("UIAnimations", true);
+        m_settings->registerSetting("UIOverlays", true);
+        m_settings->registerSetting("UIInstancePage", true);
+        m_settings->registerSetting("UILaunchAnimation", true);
         m_settings->registerSetting("BackgroundCat", QString("kitteh"));
 
         // Remembered state
@@ -962,6 +968,7 @@ Application::Application(int& argc, char** argv) : QApplication(argc, argv)
 
     // Themes
     m_themeManager = std::make_unique<ThemeManager>();
+    ModernAnimations::install();
 
 #ifdef Q_OS_MACOS
     // for macOS: getting directory settings will generate URL security-scoped bookmarks if needed and not present
@@ -1262,26 +1269,26 @@ bool Application::createSetupWizard()
     bool login = !m_accounts->anyAccountIsValid() && (capabilities().testAnyFlags(Application::SupportsMSA));
     bool themeInterventionRequired = !validWidgets || !validIcons;
     bool wizardRequired = javaRequired || languageRequired || pasteInterventionRequired || themeInterventionRequired || askjava || login;
+    // Prism Modern: developer screenshot mode (see MainWindow::runDevScreenshots)
+    if (qEnvironmentVariableIsSet("PRISM_MODERN_SHOT")) {
+        wizardRequired = false;
+    }
     if (wizardRequired) {
-        const bool darkMode = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
+        // Prism Modern: the default theme is dark, so default to light icons
         // set default theme after going into theme wizard
         if (!validIcons) {
             QString defaultIconTheme;
             if (QApplication::style()->name() == "breeze") {
-                defaultIconTheme = darkMode ? "breeze_dark" : "breeze_light";
+                defaultIconTheme = "breeze_dark";
             } else {
-                defaultIconTheme = darkMode ? "flat_white" : "flat";
+                defaultIconTheme = "flat_white";
             }
 
             settings()->set("IconTheme", defaultIconTheme);
         }
         if (!validWidgets) {
-#if defined(Q_OS_LINUX)
-            const QString style = "system";
-#else
-            const QString style = darkMode ? QStringLiteral("dark") : QStringLiteral("bright");
-
-#endif
+            // Prism Modern: the modern theme is the default everywhere
+            const QString style = QStringLiteral("modern");
 
             settings()->set("ApplicationTheme", style);
         }
@@ -1582,6 +1589,9 @@ bool Application::launch(MinecraftInstance* instance,
         }
         connect(controller, &LaunchController::finished, this, &Application::controllerFinished);
         addRunningInstance();
+        if (m_mainWindow != nullptr) {
+            m_mainWindow->startLaunchSplash(instance);  // Prism Modern: full-window launch animation
+        }
         QMetaObject::invokeMethod(controller, &Task::start, Qt::QueuedConnection);
         return true;
     } else if (instance->isRunning()) {
@@ -1685,6 +1695,7 @@ void Application::ShowGlobalSettings(class QWidget* parent, QString openPage)
         SettingsObject::Lock lock(APPLICATION->settings());
         PageDialog dlg(m_globalSettingsProvider.get(), std::move(openPage), parent);
         connect(&dlg, &PageDialog::applied, this, &Application::globalSettingsApplied);
+        ModernOverlay::present(&dlg);  // Prism Modern: in-window panel when possible
         dlg.exec();
     }
 }
@@ -1697,7 +1708,8 @@ MainWindow* Application::showMainWindow(bool minimized)
         m_mainWindow->activateWindow();
     } else {
         m_mainWindow = new MainWindow();
-        m_mainWindow->restoreState(QByteArray::fromBase64(APPLICATION->settings()->get("MainWindowState").toString().toUtf8()));
+        m_mainWindow->restoreState(QByteArray::fromBase64(APPLICATION->settings()->get("MainWindowState").toString().toUtf8()),
+                                   MainWindow::kWindowStateVersion);
         m_mainWindow->restoreGeometry(QByteArray::fromBase64(APPLICATION->settings()->get("MainWindowGeometry").toString().toUtf8()));
 
         if (minimized) {
@@ -1706,7 +1718,11 @@ MainWindow* Application::showMainWindow(bool minimized)
             m_mainWindow->show();
         }
 
-        m_mainWindow->checkInstancePathForProblems();
+        if (qEnvironmentVariableIsSet("PRISM_MODERN_SHOT")) {
+            m_mainWindow->runDevScreenshots(qEnvironmentVariable("PRISM_MODERN_SHOT"));
+        } else {
+            m_mainWindow->checkInstancePathForProblems();
+        }
         connect(this, &Application::updateAllowedChanged, m_mainWindow, &MainWindow::updatesAllowedChanged);
         connect(m_mainWindow, &MainWindow::isClosing, this, [this] {
             m_mainWindow = nullptr;
@@ -1754,10 +1770,23 @@ InstanceWindow* Application::showInstanceWindow(MinecraftInstance* instance, con
         }
 #endif
 
-        window->raise();
-        window->activateWindow();
+        if (m_mainWindow && m_mainWindow->hostsInstanceWindow(window)) {
+            m_mainWindow->revealInstancePage();
+        } else if (auto* overlay = ModernOverlay::overlayFor(window)) {
+            overlay->activate();
+        } else {
+            window->raise();
+            window->activateWindow();
+        }
     } else {
         window = new InstanceWindow(instance);
+        // Prism Modern: the editor opens as an in-window panel; the game console stays a real window
+        // (the main window may be hidden while the game runs).
+        // Prism Modern: the editor opens as the instance's full page in the main window (or an in-window panel)
+        const bool embedded = page != "console" && m_mainWindow && m_mainWindow->embedInstanceWindow(window);
+        if (!embedded && (page == "console" || !ModernOverlay::present(window))) {
+            window->show();
+        }
         m_openWindows++;
         connect(window, &InstanceWindow::isClosing, this, [this, instance] {
             instance->setWindow(nullptr);

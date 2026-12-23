@@ -476,6 +476,20 @@ bool TranslationsModel::selectLanguage(QString key) const
     const bool useSystemLocale = APPLICATION->settings()->get("UseSystemLocale").toBool();
     QLocale::setDefault(useSystemLocale ? QLocale::system() : QLocale(langCode));
 
+    // Prism Modern: translations of the strings added by the fork (bundled, see resources/modern/i18n)
+    {
+        static std::unique_ptr<QTranslator> s_modernTranslator;
+        if (s_modernTranslator) {
+            QCoreApplication::removeTranslator(s_modernTranslator.get());
+            s_modernTranslator.reset();
+        }
+        auto translator = std::make_unique<QTranslator>();
+        if (translator->load(QStringLiteral(":/modern/i18n/prism-modern_%1.qm").arg(langCode.section('_', 0, 0)))) {
+            QCoreApplication::installTranslator(translator.get());
+            s_modernTranslator = std::move(translator);
+        }
+    }
+
     // if it's the default UI language, finish
     if (langCode == g_defaultLangCode) {
         d->m_selectedLanguage = langCode;
