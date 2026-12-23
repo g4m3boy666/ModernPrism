@@ -81,7 +81,8 @@ jobs:
 
     env:
       ARTIFACT_NAME: ${{ matrix.artifact-name }}-Qt6
-      BUILD_PLATFORM: official
+      BUILD_PLATFORM: prism-modern
+      PRISM_MODERN_MSA_CLIENT_ID: ${{ secrets.MSA_CLIENT_ID }}
       BUILD_TYPE: ${{ inputs.build-type || 'Debug' }}
       CMAKE_PRESET: ci
 

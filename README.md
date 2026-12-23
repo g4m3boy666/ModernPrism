@@ -1,3 +1,29 @@
+# Prism Modern
+
+> [!IMPORTANT]
+> **Prism Modern is an unofficial fork of [Prism Launcher](https://prismlauncher.org).**
+> It is **not** Prism Launcher and is **not** endorsed by or affiliated with the Prism Launcher project.
+> Please do not report issues with this fork to the Prism Launcher developers.
+
+Prism Modern keeps all of Prism Launcher's features and adds a redesigned, animated interface:
+
+- a modern theme with a side icon rail, rich instance cards with covers, and a search/filter/sort bar
+- in-window sliding panels instead of separate dialogs
+- a full instance page (banner, play button, tabs for every instance setting)
+- a full-screen launch animation that shows the game log until the game window opens
+
+### Differences from Prism Launcher builds
+
+- **CurseForge is disabled**: Prism Launcher's CurseForge API key is not used, so CurseForge search and downloads are unavailable. Modrinth, FTB and Technic still work.
+- **Microsoft login needs a client ID of your own**: Prism Launcher's Microsoft client ID is not used. Builds get theirs from the `MSA_CLIENT_ID` repository secret or the `-DLauncher_MSA_CLIENT_ID=...` CMake option. Without one, you cannot sign in with a Microsoft account.
+- **Updates come from this repository**, never from Prism Launcher.
+
+### License
+
+Prism Modern is licensed under GPL-3.0-only, like Prism Launcher. The logo and related assets are under CC BY-SA 4.0 and come from the Prism Launcher project. The original Prism Launcher README follows.
+
+---
+
 <p align="center">
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="/program_info/org.prismlauncher.PrismLauncher.logo-darkmode.svg">
